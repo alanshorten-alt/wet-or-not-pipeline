@@ -4,7 +4,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from validate_hours import static_cells, wet_share  # noqa: E402
+from validate_hours import hour_is_dry, static_cells, wet_share, zone_from_mask  # noqa: E402
 
 
 def test_wet_share_ignores_uncovered_cells():
@@ -37,3 +37,23 @@ def test_combine_round_trip(tmp_path):
     out = tmp_path / "mask.json"
     combine(SimpleNamespace(combine=str(tmp_path), persist=0.5, min_days=2, write_mask=str(out)))
     assert json.loads(out.read_text())["cells"] == [0]
+
+
+def test_rain_far_from_the_clutter_zones_does_not_block_a_dry_hour():
+    ref = np.zeros((4, 4))
+    ref[:, 2:] = 1.0  # rain band over the right half (50% of the country)
+    zone = np.zeros((4, 4), dtype=bool)
+    zone[:, 0] = True
+    assert hour_is_dry(ref, zone, 0.02, 0.60)[0] is True
+    assert hour_is_dry(ref, zone, 0.02, 0.30)[0] is False  # too widespread
+    ref[0, 0] = 1.0  # rain inside the zone
+    assert hour_is_dry(ref, zone, 0.02, 0.60)[0] is False
+
+
+def test_zone_is_the_live_mask_grown_by_the_radius(tmp_path):
+    import json
+
+    path = tmp_path / "mask.json"
+    path.write_text(json.dumps({"rows": 5, "cols": 5, "cells": [12]}))
+    zone = zone_from_mask(str(path), 5, 5, 1)
+    assert int(zone.sum()) == 4 and not zone[2, 2] and zone[1, 2] and not zone[1, 1]

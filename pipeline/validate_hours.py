@@ -64,6 +64,37 @@ def wet_share(ref: np.ndarray, thresh: float = 0.1) -> float:
     return float((ref[ok] > thresh).mean()) if ok.any() else float("nan")
 
 
+def zone_from_mask(mask_path: str, rows: int, cols: int, radius: int) -> np.ndarray:
+    """Boolean grid: the ring of cells within `radius` cells of a live-mask cell, mask cells themselves excluded.
+
+    The composite can itself show the clutter, so the masked cells would make a dry hour look wet.
+    """
+    with open(mask_path) as fh:
+        m = json.load(fh)
+    if (m["rows"], m["cols"]) != (rows, cols):
+        raise SystemExit(f"{mask_path} was built for a different grid")
+    zone = np.zeros(rows * cols, dtype=bool)
+    zone[m["cells"]] = True
+    zone = zone.reshape(rows, cols)
+    out = zone.copy()
+    for dr in range(-radius, radius + 1):
+        for dc in range(-radius, radius + 1):
+            if dr * dr + dc * dc > radius * radius:
+                continue
+            sh = np.zeros_like(zone)
+            sh[max(dr, 0):rows + min(dr, 0), max(dc, 0):cols + min(dc, 0)] = zone[max(-dr, 0):rows + min(-dr, 0), max(-dc, 0):cols + min(-dc, 0)]
+            out |= sh
+    return out & ~zone
+
+
+def hour_is_dry(ref: np.ndarray, zone, zone_max: float, country_max: float) -> tuple[bool, float, float]:
+    """An hour is dry if the known clutter zones are (almost) rain free AND the country is not widely wet."""
+    country = wet_share(ref)
+    local = wet_share(np.where(zone, ref, np.nan)) if zone is not None else country
+    ok = local <= zone_max and (zone is None or country <= country_max)
+    return ok, local, country
+
+
 def static_cells(echo_by_day: list[np.ndarray], slots_by_day: list[int], persist: float, min_days: int) -> np.ndarray:
     """Cells echoing in >= `persist` of all dry slots and in >= `persist` of the dry slots of >= `min_days` days."""
     total = sum(echo_by_day) / max(sum(slots_by_day), 1)
@@ -141,7 +172,11 @@ def main() -> None:
     ap.add_argument("--dry", nargs="*", default=[])
     ap.add_argument("--wet", nargs="*", default=[])
     ap.add_argument("--auto-dry", action="store_true", help="pick the dry hours of each --days day from the composite")
-    ap.add_argument("--dry-max-share", type=float, default=0.02, help="largest wet share of cells for an hour to count as dry")
+    ap.add_argument("--dry-max-share", type=float, default=0.10, help="largest wet share of the ring around the clutter zones for an hour to count as dry")
+    ap.add_argument("--country-max-share", type=float, default=0.30, help="largest wet share of the whole composite for an hour to count as dry")
+    ap.add_argument("--zone-mask", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "clutter_mask.json"),
+                    help="live mask whose neighbourhood is the clutter zone judged for dryness ('' = judge the whole country)")
+    ap.add_argument("--zone-radius", type=int, default=4, help="cells around each live-mask cell that count as clutter zone")
     ap.add_argument("--max-dry-hours", type=int, default=6, help="most dry hours used per day, spread across the day")
     ap.add_argument("--min-days", type=int, default=2, help="days a cell must be persistent on (multi-day runs)")
     ap.add_argument("--write-mask")
@@ -169,6 +204,10 @@ def main() -> None:
     far = np.minimum(d_dub, d_sha) > 250.0
     print(f"cells beyond 250 km of both radars: {int(far.sum())} of {far.size}")
 
+    zone = zone_from_mask(args.zone_mask, *lat.shape, args.zone_radius) if args.zone_mask else None
+    if zone is not None:
+        print(f"clutter zone for the dryness check: {int(zone.sum())} cells")
+
     echo_by_day: list[np.ndarray] = []
     slots_by_day: list[int] = []
     for day_s in (args.days or [args.day]):
@@ -184,13 +223,13 @@ def main() -> None:
                 if name not in files:
                     continue
                 refs[f"{h:02d}"] = cc.composite_on_grid(fetch(args.cache, end, name), grid)
-                share = wet_share(refs[f"{h:02d}"])
-                print(f"  {day_s} {h:02d}:00 wet share {share:.1%}")
-                if share <= args.dry_max_share:
+                ok_hour, local, country = hour_is_dry(refs[f"{h:02d}"], zone, args.dry_max_share, args.country_max_share)
+                print(f"  {day_s} {h:02d}:00 wet share zone {local:.1%}, country {country:.1%}{'  DRY' if ok_hour else ''}")
+                if ok_hour:
                     candidates.append(h)
             step = max(len(candidates) / args.max_dry_hours, 1.0)
             dry_hours = [f"{candidates[int(i * step)]:02d}" for i in range(min(len(candidates), args.max_dry_hours))]
-            print(f"{day_s}: {len(candidates)} dry hours (wet share <= {args.dry_max_share:.1%}), using {dry_hours}")
+            print(f"{day_s}: {len(candidates)} dry hours (zone wet share <= {args.dry_max_share:.1%}, country <= {args.country_max_share:.0%}), using {dry_hours}")
 
         echo_slots, n_slots = np.zeros(lat.shape), 0
         for kind, hours in (("dry", dry_hours), ("wet", wet_hours)):
