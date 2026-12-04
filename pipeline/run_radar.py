@@ -254,6 +254,11 @@ def main() -> None:
         last_seen = {site: prev["freshness"]["ingest"]["sourceTime"] for site in prev.get("radars", ["dublin", "shannon"])}
     for site, t in seen_now.items():
         last_seen[site] = max(t, last_seen.get(site, ""))
+    # Manual correction (workflow input): "shannon=2026-12-03T19:45:04Z". Never overrides a radar seen at the source.
+    for item in filter(None, os.environ.get("RADAR_LAST_SEEN", "").split(",")):
+        site, _, t = item.strip().partition("=")
+        if site in ("dublin", "shannon") and site not in seen_now and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", t):
+            last_seen[site] = t
     if manifest.get("radars") and len(manifest["radars"]) == 1:
         # A radar we have no record of and cannot see at the source: count it as missing from this run, so the
         # app's outage threshold starts instead of waiting forever for a first sighting.

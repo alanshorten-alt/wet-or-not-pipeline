@@ -76,7 +76,15 @@ def test_no_radar_and_no_previous_manifest_fails(monkeypatch, tmp_path):
         run_main(monkeypatch, tmp_path, None)
 
 
-def test_missing_radar_with_no_record_is_counted_from_now(monkeypatch, tmp_path):
+def test_manual_last_seen_correction(monkeypatch, tmp_path):
+    monkeypatch.setenv("RADAR_LAST_SEEN", "shannon=2026-12-03T19:45:04Z,dublin=2026-01-01T00:00:00Z,bogus=x")
+    test_missing_radar_with_no_record_is_counted_from_now(monkeypatch, tmp_path, check=False)
+    m = json.loads((tmp_path / "manifest.json").read_text())
+    assert m["radarLastSeen"]["shannon"] == "2026-12-03T19:45:04Z"
+    assert m["radarLastSeen"]["dublin"] != "2026-01-01T00:00:00Z" and "bogus" not in m["radarLastSeen"]
+
+
+def test_missing_radar_with_no_record_is_counted_from_now(monkeypatch, tmp_path, check=True):
     scans = [f("d", T0 - timedelta(minutes=5 * i)) for i in range(3)]
     monkeypatch.setattr(run_radar, "fetch_json", lambda url: None)
     monkeypatch.setattr(run_radar, "get", lambda *a, **k: " ".join(scans).encode())
@@ -90,4 +98,5 @@ def test_missing_radar_with_no_record_is_counted_from_now(monkeypatch, tmp_path)
     monkeypatch.setattr(sys, "argv", ["run_radar.py", "--out", str(tmp_path), "--base-url", "http://x", "--backfill", "0"])
     run_radar.main()
     m = json.loads((tmp_path / "manifest.json").read_text())
-    assert m["radars"] == ["dublin"] and m["radarLastSeen"]["shannon"].startswith("2026-12-04T")
+    if check:
+        assert m["radars"] == ["dublin"] and m["radarLastSeen"]["shannon"].startswith("2026-12-04T")

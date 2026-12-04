@@ -4,6 +4,11 @@ name: Radar run
 # schedule below is only a backstop in case the Worker stops.
 on:
   workflow_dispatch:
+    inputs:
+      radar_last_seen:
+        description: 'Manual correction of when a radar last published, e.g. shannon=2026-12-03T19:45:04Z (comma-separated)'
+        required: false
+        default: ''
   schedule:
     - cron: "17 * * * *"
 permissions:
@@ -17,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
+      RADAR_LAST_SEEN: ${{ inputs.radar_last_seen }}
       DATA_BASE_URL: ${{ vars.DATA_BASE_URL || 'https://pub-5865fb6ba4364fdbb3aca09ee0f4d672.r2.dev/live' }}
     steps:
       - uses: actions/checkout@v4
