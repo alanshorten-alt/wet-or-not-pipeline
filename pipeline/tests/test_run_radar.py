@@ -74,3 +74,20 @@ def test_ground_still_updates_when_radar_fails(monkeypatch, tmp_path, capsys):
 def test_no_radar_and_no_previous_manifest_fails(monkeypatch, tmp_path):
     with pytest.raises(SystemExit):
         run_main(monkeypatch, tmp_path, None)
+
+
+def test_missing_radar_with_no_record_is_counted_from_now(monkeypatch, tmp_path):
+    scans = [f("d", T0 - timedelta(minutes=5 * i)) for i in range(3)]
+    monkeypatch.setattr(run_radar, "fetch_json", lambda url: None)
+    monkeypatch.setattr(run_radar, "get", lambda *a, **k: " ".join(scans).encode())
+    monkeypatch.setattr(run_radar, "build", lambda *a: {"sourceTime": "2026-12-04T06:00:00Z", "grid": {}, "rainMmh": []})
+    monkeypatch.setattr(run_radar, "make_grid", lambda: type("G", (), {"rows": 0, "cols": 0})())
+    monkeypatch.setattr(run_radar, "load_clutter_mask", lambda *a: None)
+    monkeypatch.setattr(run_radar, "build_nowcast", lambda *a, **k: {"sourceTime": "2026-12-04T06:00:00Z"})
+    monkeypatch.setattr(run_radar, "now_utc", lambda: T0 + timedelta(minutes=12))
+    monkeypatch.setattr(run_radar, "build_ground", lambda n, g: {"generatedAt": "x", "sourceTime": "2026-12-04T05:36:00Z", "regions": []})
+    monkeypatch.setattr(run_radar, "fetch_observations", lambda n: [])
+    monkeypatch.setattr(sys, "argv", ["run_radar.py", "--out", str(tmp_path), "--base-url", "http://x", "--backfill", "0"])
+    run_radar.main()
+    m = json.loads((tmp_path / "manifest.json").read_text())
+    assert m["radars"] == ["dublin"] and m["radarLastSeen"]["shannon"].startswith("2026-12-04T")

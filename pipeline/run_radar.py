@@ -254,6 +254,11 @@ def main() -> None:
         last_seen = {site: prev["freshness"]["ingest"]["sourceTime"] for site in prev.get("radars", ["dublin", "shannon"])}
     for site, t in seen_now.items():
         last_seen[site] = max(t, last_seen.get(site, ""))
+    if manifest.get("radars") and len(manifest["radars"]) == 1:
+        # A radar we have no record of and cannot see at the source: count it as missing from this run, so the
+        # app's outage threshold starts instead of waiting forever for a first sighting.
+        other = "shannon" if manifest["radars"][0] == "dublin" else "dublin"
+        last_seen.setdefault(other, iso(now))
     if last_seen:
         manifest["radarLastSeen"] = last_seen
     with open(os.path.join(a.out, "manifest.json"), "w") as fh:
