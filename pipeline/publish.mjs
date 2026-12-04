@@ -110,6 +110,9 @@ const s3 = new S3Client({
   region: "auto",
   endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
   credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY },
+  // R2 occasionally answers a PUT with a one-off InternalError. The default is 3 tries; give it more backoff
+  // before the run fails, since the next run is 5 minutes away.
+  maxAttempts: 8,
 });
 
 for (const f of ordered) {
