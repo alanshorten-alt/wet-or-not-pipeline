@@ -57,6 +57,7 @@ def run_main(monkeypatch, tmp_path, prev):
 def test_ground_still_updates_when_radar_fails(monkeypatch, tmp_path, capsys):
     prev = {"generatedAt": "2026-12-03T20:00:00Z", "radarFiles": ["radar/a.json"], "nowcastFile": "nowcast.json",
             "groundFile": "ground.json", "radars": ["dublin", "shannon"],
+            "radarLastSeen": {"dublin": "2026-12-03T19:45:00Z", "shannon": "2026-12-03T19:45:00Z"},
             "freshness": {"ingest": {"sourceTime": "2026-12-03T19:45:04Z", "stale": False},
                           "nowcast": {"sourceTime": "2026-12-03T19:45:04Z", "stale": False},
                           "ground": {"sourceTime": "2026-12-03T19:00:00Z", "stale": False}}}
@@ -65,6 +66,7 @@ def test_ground_still_updates_when_radar_fails(monkeypatch, tmp_path, capsys):
     m = json.loads((tmp_path / "manifest.json").read_text())
     assert (tmp_path / "ground.json").exists()
     assert m["radarFiles"] == ["radar/a.json"] and m["radars"] == ["dublin", "shannon"]
+    assert m["radarLastSeen"]["shannon"] == "2026-12-03T19:45:00Z"
     assert m["freshness"]["ingest"]["stale"] is True and m["freshness"]["ground"]["stale"] is False
     assert "changed=true" in capsys.readouterr().out
 

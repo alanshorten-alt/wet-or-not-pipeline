@@ -124,13 +124,18 @@ def run_radar_engine(a, grid, mask, have: list[str], base_url: str) -> dict | No
     if not avail:
         raise RuntimeError("no usable scan from either radar in latest/")
     newest = avail[0]
+    seen = {}
+    for site, prefix in (("dublin", "T_PAGZ41"), ("shannon", "T_PAGZ40")):
+        times = [stamp(f) for f in listing if f.startswith(prefix)]
+        if times:
+            seen[site] = max(times).strftime("%Y-%m-%dT%H:%M:%SZ")
     frames: dict[str, dict] = {}
     with tempfile.TemporaryDirectory() as tmp:
         new = build(newest, grid, mask, tmp)
         name = frame_name(new["sourceTime"])
         if name in have:
             print("no new scan since the last run")
-            return None
+            return {"unchanged": True, "seen": seen}
         frames[name] = new
         # History: published frames first, then rebuild missing recent slots from latest/.
         for n in have[-(HISTORY - 1):]:
@@ -166,7 +171,7 @@ def run_radar_engine(a, grid, mask, have: list[str], base_url: str) -> dict | No
     radars = radars_used(newest)
     if len(radars) < 2:
         print(f"::warning::only the {radars[0]} radar is publishing; coverage is reduced")
-    return {"name": name, "ordered": ordered, "nowcast": nowcast, "ingestTime": new["sourceTime"], "radars": radars}
+    return {"name": name, "ordered": ordered, "nowcast": nowcast, "ingestTime": new["sourceTime"], "radars": radars, "seen": seen}
 
 
 def main() -> None:
@@ -190,6 +195,10 @@ def main() -> None:
         radar = run_radar_engine(a, grid, mask, have, base_url)
     except Exception as e:  # noqa: BLE001
         print(f"::warning::radar engine failed, publishing ground data only: {e}")
+    if radar and radar.get("unchanged"):
+        seen_now, radar = radar["seen"], None
+    else:
+        seen_now = (radar or {}).get("seen", {})
     if radar is None and not prev:
         sys.exit("no radar and no previous manifest to build on")
     now = now_utc()
@@ -238,6 +247,15 @@ def main() -> None:
     }
     if manifest_core["radars"]:
         manifest["radars"] = manifest_core["radars"]
+    # Last scan time seen per radar at Met Éireann, carried forward across runs, so the app can tell a radar
+    # that has been missing for hours from one that is merely late.
+    last_seen = {**prev.get("radarLastSeen", {})}
+    if prev.get("freshness") and "radarLastSeen" not in prev:  # first run with this field: the last frame used both radars
+        last_seen = {site: prev["freshness"]["ingest"]["sourceTime"] for site in prev.get("radars", ["dublin", "shannon"])}
+    for site, t in seen_now.items():
+        last_seen[site] = max(t, last_seen.get(site, ""))
+    if last_seen:
+        manifest["radarLastSeen"] = last_seen
     with open(os.path.join(a.out, "manifest.json"), "w") as fh:
         json.dump(manifest, fh, separators=(",", ":"))
     print(msg)

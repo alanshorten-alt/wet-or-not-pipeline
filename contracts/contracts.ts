@@ -228,6 +228,8 @@ export const ManifestSchema = z.object({
   groundFile: z.string().min(1),
   /** Radars behind the newest frame. One entry means the other radar was not publishing at Met Éireann. Absent on older manifests. */
   radars: z.array(RadarSiteName).min(1).optional(),
+  /** Newest scan time Met Éireann has published for each radar, carried across runs. A radar well behind the other one is down at the source. */
+  radarLastSeen: z.object({ dublin: isoTime, shannon: isoTime }).partial().optional(),
   /** Per-engine freshness so a late run is visible, not silent. */
   freshness: z.object({ ingest: FreshnessEntry, nowcast: FreshnessEntry, ground: FreshnessEntry }),
 });
