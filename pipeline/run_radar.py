@@ -40,7 +40,7 @@ NEVER = "1970-01-01T00:00:00Z"
 
 def get(url: str, timeout: int = 60) -> bytes:
     # Published files are stored gzipped (publish.mjs), and urllib does not undo Content-Encoding itself.
-    req = urllib.request.Request(url, headers={"Accept-Encoding": "gzip"})
+    req = urllib.request.Request(url, headers={"Accept-Encoding": "gzip", "User-Agent": "wet-or-not-pipeline/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         body = r.read()
         if r.headers.get("Content-Encoding", "").lower() == "gzip":
@@ -112,7 +112,8 @@ def now_utc() -> datetime:
 def fetch_json(url: str):
     try:
         return json.loads(get(url, 30))
-    except Exception:  # missing or unreachable history is normal on the first run
+    except Exception as e:  # missing or unreachable history is normal on the first run
+        print(f"could not read {url}: {e}")
         return None
 
 
