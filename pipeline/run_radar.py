@@ -5,8 +5,9 @@
 Stateless: the previous manifest and frames are read back from the published
 base URL, so a fresh runner needs no cache. Writes only what changed (the new
 radar frame, nowcast.json, manifest.json) into --out; publish.mjs uploads it.
-Exits 0 with no files written when there is no new scan yet, and prints
-`changed=true|false` for the workflow.
+Each scan is a Dublin+Shannon pair, or a single-radar scan when the other radar is not publishing (the
+manifest's `radars` says which). If radar cannot run, ground.json and manifest.json are still refreshed so
+the stations engines do not stall. Prints `changed=true` when files were written.
 """
 from __future__ import annotations
 
@@ -32,6 +33,8 @@ BASE = "https://opendata2.met.ie/radar"
 MASK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clutter_mask.json")
 HISTORY = 12
 RADAR_STALE_MIN = 15  # keep in step with src/lib/data.ts
+HOLD_MIN = 25   # hold a single-site scan this long while the other radar is still delivering
+ALIVE_MIN = 30  # a radar with no file newer than this is treated as down
 NEVER = "1970-01-01T00:00:00Z"
 
 
@@ -49,16 +52,41 @@ def stamp(name: str) -> datetime:
     return datetime.strptime(re.search(r"_(\d{14})\.", name).group(1), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
 
 
-def pairs(listing: list[str], tol_s: int = 150) -> list[tuple[datetime, str, str]]:
-    """(time, dublin file, shannon file), newest first, where both radars scanned within tol_s."""
+def pairs(listing: list[str], tol_s: int = 150, now: datetime | None = None) -> list[tuple[datetime, str | None, str | None]]:
+    """(time, dublin file, shannon file), newest first. A scan is a Dublin+Shannon pair when both radars
+    scanned within tol_s of each other. A scan only one radar delivered is kept with None for the other, so an
+    outage at one site degrades coverage instead of stopping the run. A recent single-site scan is held back
+    while the other radar is still delivering (its files arrive a few minutes apart), so a normal lag never
+    shows up as reduced coverage; `now` enables that check."""
     dub = sorted(f for f in listing if f.startswith("T_PAGZ41"))
     sha = sorted(f for f in listing if f.startswith("T_PAGZ40"))
     out = []
-    for d in reversed(dub):
-        s = min(sha, key=lambda f: abs((stamp(f) - stamp(d)).total_seconds()), default=None)
+    used: set[str] = set()
+    for d in dub:
+        s = min((f for f in sha if f not in used), key=lambda f: abs((stamp(f) - stamp(d)).total_seconds()), default=None)
         if s and abs((stamp(s) - stamp(d)).total_seconds()) <= tol_s:
-            out.append((stamp(d), d, s))
+            used.add(s)
+        else:
+            s = None
+        out.append((stamp(d), d, s))
+    out += [(stamp(s), None, s) for s in sha if s not in used]
+    out.sort(key=lambda t: t[0], reverse=True)
+    if now is not None:
+        newest = {"dublin": max(map(stamp, dub), default=None), "shannon": max(map(stamp, sha), default=None)}
+        def alive(site: str) -> bool:
+            t = newest[site]
+            return t is not None and now - t < timedelta(minutes=ALIVE_MIN)
+        def holding(p) -> bool:
+            if p[1] and p[2]:
+                return False
+            other = "shannon" if p[1] else "dublin"
+            return now - p[0] < timedelta(minutes=HOLD_MIN) and alive(other)
+        out = [p for p in out if not holding(p)]
     return out
+
+
+def radars_used(pair) -> list[str]:
+    return [n for n, f in (("dublin", pair[1]), ("shannon", pair[2])) if f]
 
 
 def frame_name(source_time: str) -> str:
@@ -66,14 +94,14 @@ def frame_name(source_time: str) -> str:
 
 
 def build(pair, grid, mask, tmp) -> dict:
-    _, d, s = pair
-    paths = []
-    for f in (d, s):
+    vols = []
+    for f, site in ((pair[1], DUBLIN), (pair[2], SHANNON)):
+        if not f:
+            continue
         p = os.path.join(tmp, f)
         with open(p, "wb") as fh:
             fh.write(get(f"{BASE}/latest/{f}"))
-        paths.append(p)
-    vols = [(read_volume(paths[0]), DUBLIN), (read_volume(paths[1]), SHANNON)]
+        vols.append((read_volume(p), site))
     return build_frame(vols, grid, clutter_mask=mask)
 
 
@@ -88,33 +116,26 @@ def fetch_json(url: str):
         return None
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--base-url", required=True, help="public URL of the published folder, no trailing slash")
-    ap.add_argument("--backfill", type=int, default=HISTORY - 1, help="max older frames to rebuild when history is missing")
-    a = ap.parse_args()
-    base_url = a.base_url.rstrip("/")
-
+def run_radar_engine(a, grid, mask, have: list[str], base_url: str) -> dict | None:
+    """Ingest the newest scan, rebuild missing history, nowcast. Writes frames and nowcast.json into a.out.
+    Returns None when there is no new scan since the last run; raises when no scan can be read at all."""
     listing = sorted(set(re.findall(r"T_PAGZ4[01]_C_EIDB_\d{14}\.h5", get(f"{BASE}/latest/").decode("latin-1"))))
-    avail = pairs(listing)
+    avail = pairs(listing, now=now_utc())
     if not avail:
-        sys.exit("no Dublin+Shannon pair in latest/")
-    grid = make_grid()
-    mask = load_clutter_mask(MASK, grid)
-    prev = fetch_json(f"{base_url}/manifest.json") or {}
-    have = list(prev.get("radarFiles", []))
-
+        raise RuntimeError("no usable scan from either radar in latest/")
     newest = avail[0]
-    os.makedirs(os.path.join(a.out, "radar"), exist_ok=True)
+    seen = {}
+    for site, prefix in (("dublin", "T_PAGZ41"), ("shannon", "T_PAGZ40")):
+        times = [stamp(f) for f in listing if f.startswith(prefix)]
+        if times:
+            seen[site] = max(times).strftime("%Y-%m-%dT%H:%M:%SZ")
     frames: dict[str, dict] = {}
     with tempfile.TemporaryDirectory() as tmp:
         new = build(newest, grid, mask, tmp)
         name = frame_name(new["sourceTime"])
         if name in have:
             print("no new scan since the last run")
-            print("changed=false")
-            return
+            return {"unchanged": True, "seen": seen}
         frames[name] = new
         # History: published frames first, then rebuild missing recent slots from latest/.
         for n in have[-(HISTORY - 1):]:
@@ -144,10 +165,43 @@ def main() -> None:
     ordered = sorted(frames)[-HISTORY:]
     series = [(datetime.fromisoformat(frames[n]["sourceTime"].replace("Z", "+00:00")),
                np.array(frames[n]["rainMmh"], dtype=np.float32).reshape(grid.rows, grid.cols)) for n in ordered]
-    now = datetime.now(timezone.utc)
-    nowcast = build_nowcast(series, new["grid"], series[-1][0], now=now)
+    nowcast = build_nowcast(series, new["grid"], series[-1][0], now=now_utc())
     with open(os.path.join(a.out, "nowcast.json"), "w") as fh:
         json.dump(nowcast, fh, separators=(",", ":"))
+    radars = radars_used(newest)
+    if len(radars) < 2:
+        print(f"::warning::only the {radars[0]} radar is publishing; coverage is reduced")
+    return {"name": name, "ordered": ordered, "nowcast": nowcast, "ingestTime": new["sourceTime"], "radars": radars, "seen": seen}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--base-url", required=True, help="public URL of the published folder, no trailing slash")
+    ap.add_argument("--backfill", type=int, default=HISTORY - 1, help="max older frames to rebuild when history is missing")
+    a = ap.parse_args()
+    base_url = a.base_url.rstrip("/")
+
+    prev = fetch_json(f"{base_url}/manifest.json") or {}
+    have = list(prev.get("radarFiles", []))
+    grid = make_grid()
+    mask = load_clutter_mask(MASK, grid)
+    os.makedirs(os.path.join(a.out, "radar"), exist_ok=True)
+
+    # Radar engine. If it cannot run (no scans, Met Éireann unreachable) the ground and synoptic engines
+    # still run below, and the manifest keeps the last radar entries so they go stale on screen.
+    radar = None
+    try:
+        radar = run_radar_engine(a, grid, mask, have, base_url)
+    except Exception as e:  # noqa: BLE001
+        print(f"::warning::radar engine failed, publishing ground data only: {e}")
+    if radar and radar.get("unchanged"):
+        seen_now, radar = radar["seen"], None
+    else:
+        seen_now = (radar or {}).get("seen", {})
+    if radar is None and not prev:
+        sys.exit("no radar and no previous manifest to build on")
+    now = now_utc()
 
     # Stations engine: gauge file is hourly and lags 30-90 minutes. If it fails, keep the last ground
     # file (its readings age on screen) instead of failing the radar run.
@@ -158,7 +212,7 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001
         print(f"stations engine failed, keeping the previous ground file: {e}")
         if not ground:
-            ground = {"generatedAt": nowcast["generatedAt"], "sourceTime": NEVER, "regions": []}
+            ground = {"generatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "sourceTime": NEVER, "regions": []}
     # Synoptic engine: hourly observations CSV. On failure keep the previous list (readings age on screen).
     try:
         ground["synoptic"] = fetch_observations(now_utc())
@@ -168,22 +222,43 @@ def main() -> None:
     with open(os.path.join(a.out, "ground.json"), "w") as fh:
         json.dump(ground, fh, separators=(",", ":"))
 
-    age_min = (now - series[-1][0]).total_seconds() / 60.0
-    ground_age = (now - datetime.fromisoformat(ground["sourceTime"].replace("Z", "+00:00"))).total_seconds() / 60.0
+    iso = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")
+    age = lambda t: (now - datetime.fromisoformat(t.replace("Z", "+00:00"))).total_seconds() / 60.0
+    if radar:
+        manifest_core = {"radarFiles": radar["ordered"], "radars": radar["radars"],
+                         "ingest": radar["ingestTime"], "nowcast": radar["nowcast"]["sourceTime"]}
+        msg = f"frame {radar['name']}, {len(radar['ordered'])} in history, radars {'+'.join(radar['radars'])}"
+    else:
+        # No new radar data: keep the last radar entries; their freshness is recomputed so they go stale.
+        pf = prev["freshness"]
+        manifest_core = {"radarFiles": have, "radars": prev.get("radars"),
+                         "ingest": pf["ingest"]["sourceTime"], "nowcast": pf["nowcast"]["sourceTime"]}
+        msg = "no new radar frame; refreshed ground and manifest only"
     manifest = {
-        "generatedAt": nowcast["generatedAt"],
-        "radarFiles": ordered,
+        "generatedAt": iso(now),
+        "radarFiles": manifest_core["radarFiles"],
         "nowcastFile": "nowcast.json",
         "groundFile": "ground.json",
         "freshness": {
-            "ingest": {"sourceTime": new["sourceTime"], "stale": age_min > RADAR_STALE_MIN},
-            "nowcast": {"sourceTime": nowcast["sourceTime"], "stale": age_min > RADAR_STALE_MIN},
-            "ground": {"sourceTime": ground["sourceTime"], "stale": ground_age > 60},
+            "ingest": {"sourceTime": manifest_core["ingest"], "stale": age(manifest_core["ingest"]) > RADAR_STALE_MIN},
+            "nowcast": {"sourceTime": manifest_core["nowcast"], "stale": age(manifest_core["nowcast"]) > RADAR_STALE_MIN},
+            "ground": {"sourceTime": ground["sourceTime"], "stale": age(ground["sourceTime"]) > 60},
         },
     }
+    if manifest_core["radars"]:
+        manifest["radars"] = manifest_core["radars"]
+    # Last scan time seen per radar at Met Éireann, carried forward across runs, so the app can tell a radar
+    # that has been missing for hours from one that is merely late.
+    last_seen = {**prev.get("radarLastSeen", {})}
+    if prev.get("freshness") and "radarLastSeen" not in prev:  # first run with this field: the last frame used both radars
+        last_seen = {site: prev["freshness"]["ingest"]["sourceTime"] for site in prev.get("radars", ["dublin", "shannon"])}
+    for site, t in seen_now.items():
+        last_seen[site] = max(t, last_seen.get(site, ""))
+    if last_seen:
+        manifest["radarLastSeen"] = last_seen
     with open(os.path.join(a.out, "manifest.json"), "w") as fh:
         json.dump(manifest, fh, separators=(",", ":"))
-    print(f"frame {name}, {len(ordered)} in history, motion {nowcast['motionKmh']} km/h, confidence {nowcast['confidence']}")
+    print(msg)
     print("changed=true")
 
 

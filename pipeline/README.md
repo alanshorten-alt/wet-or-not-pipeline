@@ -42,7 +42,7 @@ First comparison (hour stamped 15:00 on 26 Nov 2026): the composite stamp is the
 
 ## Live run (every 5 minutes)
 
-`run_radar.py` ingests the newest Dublin+Shannon pair (clutter mask applied), reads the previous
+`run_radar.py` ingests the newest Dublin+Shannon pair (clutter mask applied; if one radar stops publishing it uses the other alone and the manifest's `radars` lists who was used; a radar-less run still refreshes `ground.json` and the manifest), reads the previous
 manifest and frames back from the public R2 URL, runs `nowcast.py` (optical flow on the last three
 frames, 24 five-minute steps) and writes `radar/<scan>.json`, `nowcast.json`, `ground.json` and
 `manifest.json` into `--out`. `publish.mjs --prune` uploads them and deletes frames the manifest no

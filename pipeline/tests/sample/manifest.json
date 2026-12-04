@@ -1,6 +1,8 @@
 {
   "generatedAt": "2026-11-26T15:00:00Z",
   "radarFiles": [],
+  "radars": ["dublin", "shannon"],
+  "radarLastSeen": { "dublin": "2026-11-26T15:00:00Z", "shannon": "2026-11-26T15:00:00Z" },
   "nowcastFile": "nowcast.json",
   "groundFile": "ground.json",
   "freshness": {
