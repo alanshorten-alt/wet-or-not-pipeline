@@ -216,6 +216,8 @@ export const PitchIndexSchema = z
   })
   .strict();
 
+export const RadarSiteName = z.enum(["dublin", "shannon"]);
+
 const FreshnessEntry = z.object({ sourceTime: isoTime, stale: z.boolean() });
 
 export const ManifestSchema = z.object({
@@ -224,6 +226,8 @@ export const ManifestSchema = z.object({
   radarFiles: z.array(z.string()).max(12),
   nowcastFile: z.string().min(1),
   groundFile: z.string().min(1),
+  /** Radars behind the newest frame. One entry means the other radar was not publishing at Met Éireann. Absent on older manifests. */
+  radars: z.array(RadarSiteName).min(1).optional(),
   /** Per-engine freshness so a late run is visible, not silent. */
   freshness: z.object({ ingest: FreshnessEntry, nowcast: FreshnessEntry, ground: FreshnessEntry }),
 });
