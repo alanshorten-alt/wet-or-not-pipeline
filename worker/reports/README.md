@@ -25,3 +25,7 @@ No secrets are involved. Reports are read from the R2 dashboard or by a later pi
 
 ## Tests
 `node --test worker/reports/validate.test.mjs` checks the hand-written validator against the zod contract on the same examples.
+
+## Reading the counts (`GET /stats`)
+
+Set a Worker secret `STATS_TOKEN` (dashboard: Settings, Variables and Secrets, type Secret). Then `GET https://<worker>/stats?days=14` with header `Authorization: Bearer <token>` returns `{ since, counts: { "<day>": { share, open, support } } }`. Counts come from file names only: no places or labels are returned. Without the secret the route answers 404.

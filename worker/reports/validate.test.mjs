@@ -60,6 +60,7 @@ class FakeBucket {
   files = new Map();
   async head(k) { return this.files.has(k) ? {} : null; }
   async put(k, v) { this.files.set(k, v); }
+  async list({ prefix }) { return { objects: [...this.files.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })), truncated: false }; }
 }
 const env = () => ({ REPORTS: new FakeBucket(), ALLOWED_ORIGINS: "https://wet-or-not.vercel.app", PREVIEW_PREFIX: "https://wet-or-not-git-", PREVIEW_SUFFIX: "-simply-ev.vercel.app" });
 const post = (body, origin = "https://wet-or-not.vercel.app") =>
@@ -170,4 +171,21 @@ test("POST /event refuses a bad event and an oversized one", async () => {
   assert.equal((await post(JSON.stringify({ ...goodEvent(), type: "view" }))).status, 400);
   assert.equal((await post("x".repeat(2000))).status, 413);
   assert.equal(e.REPORTS.files.size, 0);
+});
+
+test("GET /stats counts events per day and type, behind a token", async () => {
+  const e = { ...env(), STATS_TOKEN: "s3cret" };
+  const today = new Date().toISOString().slice(0, 10);
+  e.REPORTS.files.set(`events/${today}/support/a.json`, "{}");
+  e.REPORTS.files.set(`events/${today}/support/b.json`, "{}");
+  e.REPORTS.files.set(`events/${today}/share/c.json`, "{}");
+  e.REPORTS.files.set("events/2000-01-01/share/old.json", "{}");
+  const get = (token) => worker.fetch(new Request("https://w.example/stats?days=7", { headers: token ? { Authorization: `Bearer ${token}` } : {} }), e);
+  assert.equal((await get(null)).status, 401);
+  assert.equal((await get("wrong")).status, 401);
+  const ok = await get("s3cret");
+  assert.equal(ok.status, 200);
+  assert.deepEqual((await ok.json()).counts, { [today]: { support: 2, share: 1 } });
+  const off = await worker.fetch(new Request("https://w.example/stats"), env());
+  assert.equal(off.status, 404);
 });
