@@ -132,6 +132,7 @@ const goodEvent = () => ({
 const eventMutations = {
   good: (e) => e,
   "open, no name": (e) => ({ ...e, type: "open", place: { ...e.place, name: null } }),
+  "support click": (e) => ({ ...e, type: "support" }),
   "bad type": (e) => ({ ...e, type: "view" }),
   "extra key": (e) => ({ ...e, userId: "x" }),
   "extra place key": (e) => ({ ...e, place: { ...e.place, accuracy: 5 } }),

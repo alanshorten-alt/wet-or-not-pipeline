@@ -5,7 +5,7 @@
 // PREVIEW_PREFIX / PREVIEW_SUFFIX (Vercel preview URLs of the app).
 //
 // One file per place (about 1 km), verdict and hour, so repeated taps cannot pile up files.
-// POST /event files an anonymous usage count (share or open) as events/<day>/<type>/<random>.json.
+// POST /event files an anonymous usage count (share, open or support click) as events/<day>/<type>/<random>.json.
 import { validateEvent, validateReport } from "./validate.js";
 
 const MAX_BYTES = 4096;
