@@ -5,7 +5,7 @@
 // PREVIEW_PREFIX / PREVIEW_SUFFIX (Vercel preview URLs of the app).
 //
 // One file per place (about 1 km), verdict and hour, so repeated taps cannot pile up files.
-// POST /event files an anonymous usage count (share or open) as events/<day>/<type>/<random>.json.
+// POST /event files an anonymous usage count (share, open or support click) as events/<day>/<type>/<random>.json.
 import { validateEvent, validateReport } from "./validate.js";
 
 const MAX_BYTES = 4096;
@@ -70,8 +70,41 @@ export function eventKey(e, id) {
   return `events/${e.generatedAt.slice(0, 10)}/${e.type}/${id}.json`;
 }
 
+/** Constant-time string compare, so the token can't be guessed by timing. */
+function sameSecret(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+/** GET /stats?days=N: event counts per day and type, read from the file names only. Needs STATS_TOKEN
+ * (a Worker secret) as a Bearer token; without the secret the route does not exist. Returns no places or labels. */
+export async function handleStats(request, env) {
+  const token = env.STATS_TOKEN;
+  if (!token) return reply(404, { ok: false, error: "not found" });
+  const given = (request.headers.get("Authorization") || "").replace(/^Bearer /, "");
+  if (!sameSecret(given, token)) return reply(401, { ok: false, error: "auth" });
+  const days = Math.min(90, Math.max(1, Number(new URL(request.url).searchParams.get("days")) || 14));
+  const since = new Date(Date.now() - (days - 1) * 86400_000).toISOString().slice(0, 10);
+  const counts = {};
+  let cursor;
+  do {
+    const page = await env.REPORTS.list({ prefix: "events/", cursor, limit: 1000 });
+    for (const o of page.objects) {
+      const [, day, type] = o.key.split("/");
+      if (!day || !type || day < since) continue;
+      counts[day] ??= {};
+      counts[day][type] = (counts[day][type] || 0) + 1;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return reply(200, { ok: true, since, counts });
+}
+
 const worker = {
   async fetch(request, env) {
+    if (request.method === "GET" && new URL(request.url).pathname.replace(/\/+$/, "") === "/stats") return handleStats(request, env);
     const origin = request.headers.get("Origin");
     if (!originAllowed(origin, env)) return reply(403, { ok: false, error: "origin" });
     const headers = cors(origin);
