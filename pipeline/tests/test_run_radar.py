@@ -100,3 +100,19 @@ def test_missing_radar_with_no_record_is_counted_from_now(monkeypatch, tmp_path,
     m = json.loads((tmp_path / "manifest.json").read_text())
     if check:
         assert m["radars"] == ["dublin"] and m["radarLastSeen"]["shannon"].startswith("2026-12-04T")
+
+
+def test_list_scans_merges_dated_folders_when_latest_is_frozen(monkeypatch):
+    now = datetime(2026, 12, 9, 19, 47, tzinfo=timezone.utc)
+    stale, fresh = f("d", now - timedelta(days=1, hours=8)), f("d", now - timedelta(minutes=7))
+    pages = {"/latest/": stale, "/2026/12/09/": stale + fresh, "/2026/12/08/": stale}
+
+    def fake_get(url, timeout=60):
+        for k, v in pages.items():
+            if url.endswith(k):
+                return v.encode()
+        raise OSError("404")
+
+    monkeypatch.setattr(run_radar, "get", fake_get)
+    assert run_radar.list_scans(now) == sorted({stale, fresh})
+    assert run_radar.scan_url(fresh).endswith("/2026/12/09/" + fresh)

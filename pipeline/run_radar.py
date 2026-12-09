@@ -100,13 +100,35 @@ def build(pair, grid, mask, tmp) -> dict:
             continue
         p = os.path.join(tmp, f)
         with open(p, "wb") as fh:
-            fh.write(get(f"{BASE}/latest/{f}"))
+            fh.write(get(scan_url(f)))
         vols.append((read_volume(p), site))
     return build_frame(vols, grid, clutter_mask=mask)
 
 
 def now_utc() -> datetime:
     return datetime.now(timezone.utc)
+
+
+SCAN_RE = re.compile(r"T_PAGZ4[01]_C_EIDB_\d{14}\.h5")
+
+
+def scan_url(name: str) -> str:
+    """Dated folder URL of a scan. These folders are always current; latest/ has been seen frozen."""
+    t = stamp(name)
+    return f"{BASE}/{t:%Y/%m/%d}/{name}"
+
+
+def list_scans(now: datetime) -> list[str]:
+    """Scans in latest/ plus today's and yesterday's dated folders. On 2026-12-08 the latest/ listing stopped
+    updating at 11:05 UTC while the dated folder kept receiving Dublin scans, so latest/ alone is not trusted."""
+    found: set[str] = set()
+    urls = [f"{BASE}/latest/"] + [f"{BASE}/{d:%Y/%m/%d}/" for d in (now, now - timedelta(days=1))]
+    for u in urls:
+        try:
+            found.update(SCAN_RE.findall(get(u, 30).decode("latin-1")))
+        except Exception as e:  # a missing folder just after midnight is normal
+            print(f"could not list {u}: {e}")
+    return sorted(found)
 
 
 def fetch_json(url: str):
@@ -120,10 +142,10 @@ def fetch_json(url: str):
 def run_radar_engine(a, grid, mask, have: list[str], base_url: str) -> dict | None:
     """Ingest the newest scan, rebuild missing history, nowcast. Writes frames and nowcast.json into a.out.
     Returns None when there is no new scan since the last run; raises when no scan can be read at all."""
-    listing = sorted(set(re.findall(r"T_PAGZ4[01]_C_EIDB_\d{14}\.h5", get(f"{BASE}/latest/").decode("latin-1"))))
+    listing = list_scans(now_utc())
     avail = pairs(listing, now=now_utc())
     if not avail:
-        raise RuntimeError("no usable scan from either radar in latest/")
+        raise RuntimeError("no usable scan from either radar in latest/ or the dated folders")
     newest = avail[0]
     seen = {}
     for site, prefix in (("dublin", "T_PAGZ41"), ("shannon", "T_PAGZ40")):
